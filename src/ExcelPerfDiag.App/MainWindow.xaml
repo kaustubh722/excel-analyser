@@ -1,0 +1,158 @@
+<ui:FluentWindow x:Class="ExcelPerfDiag.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+        xmlns:vm="clr-namespace:ExcelPerfDiag.App.ViewModels"
+        Title="Excel Performance Diagnostic"
+        Height="760" Width="1220"
+        WindowStartupLocation="CenterScreen"
+        ExtendsContentIntoTitleBar="True"
+        WindowBackdropType="Mica"
+        AllowDrop="True" Drop="OnDrop" DragOver="OnDragOver">
+
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis" />
+    </Window.Resources>
+
+    <Window.DataContext>
+        <vm:MainViewModel />
+    </Window.DataContext>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar Grid.Row="0" Title="Excel Performance Diagnostic" />
+
+        <!-- command bar -->
+        <Border Grid.Row="1" Padding="12,8">
+            <StackPanel Orientation="Horizontal">
+                <ui:Button Content="Open workbook…" Icon="{ui:SymbolIcon FolderOpen24}"
+                           Command="{Binding BrowseCommand}" Margin="0,0,8,0" />
+                <ui:Button Content="Diagnose" Icon="{ui:SymbolIcon Play24}" Appearance="Primary"
+                           Command="{Binding RunCommand}" Margin="0,0,8,0" />
+                <ui:Button Content="Cancel" Icon="{ui:SymbolIcon Stop24}"
+                           Command="{Binding CancelCommand}"
+                           Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}"
+                           Margin="0,0,8,0" />
+                <ui:Button Content="Export…" Icon="{ui:SymbolIcon ArrowDownload24}"
+                           Command="{Binding ExportCommand}" Margin="0,0,16,0" />
+                <TextBlock Text="{Binding FilePath}" VerticalAlignment="Center"
+                           Opacity="0.7" TextTrimming="CharacterEllipsis" MaxWidth="480" />
+                <ui:ProgressRing IsIndeterminate="True" Width="20" Height="20" Margin="12,0,0,0"
+                                 Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}" />
+            </StackPanel>
+        </Border>
+
+        <!-- results -->
+        <TabControl Grid.Row="2" Margin="8,0,8,4">
+            <TabItem Header="Summary">
+                <Grid Margin="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <GroupBox Header="Measured health" Grid.Column="0" Margin="0,0,8,0">
+                        <DataGrid ItemsSource="{Binding SummaryRows}" AutoGenerateColumns="False"
+                                  IsReadOnly="True" HeadersVisibility="None" GridLinesVisibility="Horizontal">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Binding="{Binding Key}" Width="240" />
+                                <DataGridTextColumn Binding="{Binding Value}" Width="*" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </GroupBox>
+                    <GroupBox Header="Change vs previous run" Grid.Column="1">
+                        <DataGrid ItemsSource="{Binding DeltaRows}" AutoGenerateColumns="False"
+                                  IsReadOnly="True" HeadersVisibility="None" GridLinesVisibility="Horizontal">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Binding="{Binding Key}" Width="200" />
+                                <DataGridTextColumn Binding="{Binding Value}" Width="*" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </GroupBox>
+                </Grid>
+            </TabItem>
+
+            <TabItem Header="Formula Cost">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <DataGrid Grid.Row="0" ItemsSource="{Binding Patterns}" AutoGenerateColumns="False"
+                              IsReadOnly="True" EnableRowVirtualization="True"
+                              SelectedItem="{Binding SelectedPattern}"
+                              GridLinesVisibility="Horizontal">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Sheet" Binding="{Binding Sheet}" Width="130" />
+                            <DataGridTextColumn Header="Class" Binding="{Binding FuncClass}" Width="105" />
+                            <DataGridTextColumn Header="Occ" Binding="{Binding Occurrences}" Width="70" />
+                            <DataGridTextColumn Header="µs/occ" Binding="{Binding UsPerOcc, StringFormat=F2}" Width="80" />
+                            <DataGridTextColumn Header="±σ µs" Binding="{Binding StdevUs, StringFormat=F2}" Width="70" />
+                            <DataGridTextColumn Header="Total ms" Binding="{Binding TotalMs, StringFormat=F2}" Width="90" />
+                            <DataGridTextColumn Header="Cum %" Binding="{Binding CumPct, StringFormat=F1}" Width="70" />
+                            <DataGridTextColumn Header="Flag + reason" Binding="{Binding FlagReason}" Width="*" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <Border Grid.Row="1" Padding="8" Background="{DynamicResource ControlFillColorDefaultBrush}"
+                            CornerRadius="6" Margin="0,6,0,0">
+                        <StackPanel>
+                            <TextBlock Text="{Binding SelectedPattern.SampleA1, FallbackValue='Select a row to see the formula.'}"
+                                       FontFamily="Cascadia Mono, Consolas" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding SelectedPattern.R1C1, StringFormat='R1C1: {0}'}"
+                                       Opacity="0.7" FontFamily="Cascadia Mono, Consolas" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </TabItem>
+
+            <TabItem Header="Structure">
+                <DataGrid Margin="8" ItemsSource="{Binding Structure}" AutoGenerateColumns="False"
+                          IsReadOnly="True" GridLinesVisibility="Horizontal">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Sheet" Binding="{Binding Sheet}" Width="160" />
+                        <DataGridTextColumn Header="Dimension" Binding="{Binding Dimension}" Width="140" />
+                        <DataGridTextColumn Header="Populated" Binding="{Binding PopulatedCells}" Width="100" />
+                        <DataGridTextColumn Header="Waste %" Binding="{Binding UsedRangeWastePct, StringFormat=F1}" Width="90" />
+                        <DataGridTextColumn Header="CF rules" Binding="{Binding CfRuleCount}" Width="80" />
+                        <DataGridCheckBoxColumn Header="CF full-col" Binding="{Binding CfFullColumn}" Width="90" />
+                        <DataGridTextColumn Header="Chain depth" Binding="{Binding MaxChainDepth}" Width="100" />
+                    </DataGrid.Columns>
+                </DataGrid>
+            </TabItem>
+
+            <TabItem Header="Actions">
+                <DataGrid Margin="8" ItemsSource="{Binding Actions}" AutoGenerateColumns="False"
+                          IsReadOnly="True" GridLinesVisibility="Horizontal">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="ROI" Binding="{Binding Roi, StringFormat=F1}" Width="70" />
+                        <DataGridTextColumn Header="Anchor (evidence)" Binding="{Binding Anchor}" Width="240" />
+                        <DataGridTextColumn Header="Measured cost" Binding="{Binding MeasuredCost}" Width="200" />
+                        <DataGridTextColumn Header="Fix" Binding="{Binding Fix}" Width="*">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="TextWrapping" Value="Wrap" />
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                        <DataGridTextColumn Header="Effort" Binding="{Binding Effort}" Width="80" />
+                    </DataGrid.Columns>
+                </DataGrid>
+            </TabItem>
+
+            <TabItem Header="Log">
+                <ListBox Margin="8" ItemsSource="{Binding ProgressLog}"
+                         FontFamily="Cascadia Mono, Consolas" FontSize="12" />
+            </TabItem>
+        </TabControl>
+
+        <!-- status bar -->
+        <Border Grid.Row="3" Padding="12,6" Background="{DynamicResource ControlFillColorDefaultBrush}">
+            <TextBlock Text="{Binding Status}" Opacity="0.85" />
+        </Border>
+    </Grid>
+</ui:FluentWindow>

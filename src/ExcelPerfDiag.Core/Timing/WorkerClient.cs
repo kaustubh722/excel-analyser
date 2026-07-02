@@ -14,7 +14,7 @@ namespace ExcelPerfDiag.Core.Timing;
 public static class WorkerClient
 {
     public static DiagnosticReport Run(string workerExe, string file, TimingOptions opt,
-        Action<string>? progress = null)
+        Action<string>? progress = null, CancellationToken ct = default)
     {
         var psi = new ProcessStartInfo(workerExe)
         {
@@ -33,8 +33,13 @@ public static class WorkerClient
             ?? throw new InvalidOperationException("could not start worker process");
         proc.ErrorDataReceived += (_, e) => { if (e.Data is not null) progress?.Invoke(e.Data); };
         proc.BeginErrorReadLine();
+
+        // Cancellation kills the worker; its Job Object cascades the kill to Excel.
+        using var reg = ct.Register(() => { try { proc.Kill(entireProcessTree: true); } catch { } });
+
         var stdout = proc.StandardOutput.ReadToEnd();
         proc.WaitForExit();
+        ct.ThrowIfCancellationRequested();
 
         if (string.IsNullOrWhiteSpace(stdout))
             throw new InvalidOperationException($"worker exited {proc.ExitCode} with no report (Excel may have crashed).");
