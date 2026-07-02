@@ -1,22 +1,33 @@
-using System.Text.Json;
 using ExcelPerfDiag.Core.Analysis;
 using ExcelPerfDiag.Core.Model;
+using ExcelPerfDiag.Core.Recommend;
+using ExcelPerfDiag.Core.Regression;
+using ExcelPerfDiag.Core.Reporting;
+using ExcelPerfDiag.Core.Timing;
 
-string? file = null, jsonOut = null;
+string? file = null, outPath = null;
 var staticOnly = false;
-var top = 15;
+double budget = 150;
+int copies = 2000, iters = 6, topk = 6, top = 15;
 for (var i = 0; i < args.Length; i++)
 {
-    var a = args[i];
-    if (a is "--static-only") staticOnly = true;
-    else if (a is "--json") jsonOut = ++i < args.Length ? args[i] : null;
-    else if (a is "--top") top = ++i < args.Length && int.TryParse(args[i], out var t) ? t : top;
-    else if (!a.StartsWith('-')) file = a;
+    switch (args[i])
+    {
+        case "--static-only": staticOnly = true; break;
+        case "--out" when i + 1 < args.Length: outPath = args[++i]; break;
+        case "--budget" when i + 1 < args.Length: budget = double.Parse(args[++i]); break;
+        case "--copies" when i + 1 < args.Length: copies = int.Parse(args[++i]); break;
+        case "--iters" when i + 1 < args.Length: iters = int.Parse(args[++i]); break;
+        case "--topk" when i + 1 < args.Length: topk = int.Parse(args[++i]); break;
+        case "--top" when i + 1 < args.Length: top = int.Parse(args[++i]); break;
+        default: if (!args[i].StartsWith('-')) file = args[i]; break;
+    }
 }
 
 if (file is null)
 {
-    Console.WriteLine("usage: ExcelPerfDiag.Cli <file.xlsx> [--static-only] [--json <out.json>] [--top N]");
+    Console.WriteLine("usage: ExcelPerfDiag.Cli <file.xlsx> [--static-only] [--out report.xlsx]");
+    Console.WriteLine("       [--budget s] [--copies n] [--iters n] [--topk n] [--top n]");
     return 2;
 }
 if (!File.Exists(file))
@@ -25,63 +36,76 @@ if (!File.Exists(file))
     return 2;
 }
 
-Console.WriteLine($"[1/2] Layer 1 - static analysis of {Path.GetFileName(file)} ...");
-var r = StaticAnalyzer.Analyze(file);
-Console.WriteLine($"      {r.Patterns.Count} patterns across {r.Structure.Count} sheets");
-
-if (!staticOnly)
-    Console.WriteLine("[2/2] Layer 2 - dynamic timing not yet wired (P2). Showing static triage only.");
-
-static double Weight(PatternCost p)
+if (staticOnly)
 {
-    var w = p.FuncClass switch
-    {
-        FunctionClass.Volatile => 8.0, FunctionClass.Array => 6, FunctionClass.Lookup => 4,
-        FunctionClass.DynamicArray => 3, FunctionClass.Lambda => 3, _ => 1,
-    };
-    return p.Occurrences * w * (p.CellsTouched >= 1_048_576 ? 2 : 1);
+    RunStaticTriage(file, top);
+    return 0;
 }
 
-Console.WriteLine("\n-- worst sheets (static suspicion) --");
-foreach (var (s, v) in r.Suspicion.OrderByDescending(kv => kv.Value).Take(6))
-    Console.WriteLine($"   {s,-18} {v,12:N0}");
-
-Console.WriteLine("\n-- top suspect patterns --");
-Console.WriteLine($"   {"sheet",-16} {"class",-13} {"occ",6} {"cells",10}  flags  formula");
-foreach (var p in r.Patterns.OrderByDescending(Weight).Take(top))
+// ---- full run: static + dynamic (via crash-isolated worker) + recommend + regress + export ----
+outPath ??= Path.ChangeExtension(file, null) + ".perfreport.xlsx";
+Console.WriteLine($"[1/3] launching worker (budget {budget}s, top{topk} sheets) ...");
+DiagnosticReport report;
+try
 {
-    var flags = (p.IsVolatile ? "V" : " ") + (p.IsSingleThreaded ? "S" : " ") + (p.CellsTouched >= 1_048_576 ? "F" : " ");
-    var f = p.SampleA1.Length > 46 ? p.SampleA1[..46] : p.SampleA1;
-    Console.WriteLine($"   {p.Sheet,-16} {p.FuncClass.ToWire(),-13} {p.Occurrences,6} {p.CellsTouched,10}  {flags}   {f}");
+    var worker = WorkerClient.ResolveWorkerExe();
+    report = WorkerClient.Run(worker, file, new TimingOptions(budget, iters, copies, topk),
+        line => Console.Error.WriteLine("   " + line));
+}
+catch (Exception e)
+{
+    Console.Error.WriteLine($"ERROR: dynamic run failed: {e.Message}");
+    Console.Error.WriteLine("      (falling back to static-only triage)");
+    RunStaticTriage(file, top);
+    return 1;
 }
 
-Console.WriteLine("\n-- structure --");
-Console.WriteLine($"   {"sheet",-18} {"waste%",7} {"CF",4} {"chain",6}");
-foreach (var s in r.Structure.OrderByDescending(s => s.UsedRangeWastePct))
-    Console.WriteLine($"   {s.Sheet,-18} {s.UsedRangeWastePct,7:N1} {s.CfRuleCount,4} {s.MaxChainDepth,6}");
-Console.WriteLine($"   styles={r.StyleCount}  external-links={r.ExternalLinkCount}  defined-names={r.DefinedNames.Count}  size={StaticAnalyzer.FileSizeMb(file):N2}MB");
+Console.WriteLine("[2/3] regression diff + recommendations ...");
+RegressionStore.ComputeDeltas(report, RegressionStore.LoadPrevious(file));
+RecommendationEngine.Build(report);
 
-if (jsonOut is not null)
-{
-    var projection = new
-    {
-        file = Path.GetFullPath(file),
-        patterns = r.Patterns.Select(p => new
-        {
-            sheet = p.Sheet, r1c1 = p.R1C1, cls = p.FuncClass.ToWire(),
-            occ = p.Occurrences, cells = p.CellsTouched,
-            vol = p.IsVolatile, st = p.IsSingleThreaded,
-        }),
-        structure = r.Structure.Select(s => new
-        {
-            sheet = s.Sheet, wastePct = s.UsedRangeWastePct,
-            cf = s.CfRuleCount, chain = s.MaxChainDepth,
-        }),
-        styleCount = r.StyleCount, externalLinks = r.ExternalLinkCount,
-        definedNames = r.DefinedNames.Count,
-    };
-    File.WriteAllText(jsonOut, JsonSerializer.Serialize(projection, new JsonSerializerOptions { WriteIndented = true }));
-    Console.WriteLine($"\nstatic JSON written: {jsonOut}");
-}
+Console.WriteLine("[3/3] writing report ...");
+new XlsxReportExporter().Export(report, outPath);
+RegressionStore.Save(report, file);
 
+var s = report.Summary;
+Console.WriteLine($"\nFull-calc {s.FullCalcMs:F0}ms | Recalc {s.RecalcMs:F0}ms | Vol {s.VolatilityPct:F0}% | MTeff {s.MtEfficiency:F2}x"
+    + (s.Partial ? "  [PARTIAL]" : ""));
+Console.WriteLine("\n-- top measured costs --");
+foreach (var p in report.Patterns.Where(p => p.Measured).OrderByDescending(p => p.TotalMs).Take(8))
+    Console.WriteLine($"   {p.Sheet,-16} {p.FuncClass.ToWire(),-12} {p.TotalMs,8:F2} ms  ({p.UsPerOcc:F1}us x{p.Occurrences})");
+Console.WriteLine("\n-- top actions (ROI) --");
+foreach (var a in report.Actions.Take(6))
+    Console.WriteLine($"   ROI {a.Roi,7:F1}  {a.Anchor}  ->  {a.Fix}");
+Console.WriteLine($"\nDone. Report: {outPath}");
 return 0;
+
+static void RunStaticTriage(string file, int top)
+{
+    Console.WriteLine($"[static] Layer 1 - static analysis of {Path.GetFileName(file)} ...");
+    var r = StaticAnalyzer.Analyze(file);
+    Console.WriteLine($"      {r.Patterns.Count} patterns across {r.Structure.Count} sheets");
+
+    static double Weight(PatternCost p)
+    {
+        var w = p.FuncClass switch
+        {
+            FunctionClass.Volatile => 8.0, FunctionClass.Array => 6, FunctionClass.Lookup => 4,
+            FunctionClass.DynamicArray => 3, FunctionClass.Lambda => 3, _ => 1,
+        };
+        return p.Occurrences * w * (p.CellsTouched >= 1_048_576 ? 2 : 1);
+    }
+
+    Console.WriteLine("\n-- worst sheets (static suspicion) --");
+    foreach (var (sheet, v) in r.Suspicion.OrderByDescending(kv => kv.Value).Take(6))
+        Console.WriteLine($"   {sheet,-18} {v,12:N0}");
+
+    Console.WriteLine("\n-- top suspect patterns --");
+    foreach (var p in r.Patterns.OrderByDescending(Weight).Take(top))
+    {
+        var flags = (p.IsVolatile ? "V" : " ") + (p.IsSingleThreaded ? "S" : " ") + (p.CellsTouched >= 1_048_576 ? "F" : " ");
+        var f = p.SampleA1.Length > 46 ? p.SampleA1[..46] : p.SampleA1;
+        Console.WriteLine($"   {p.Sheet,-16} {p.FuncClass.ToWire(),-13} {p.Occurrences,6} {p.CellsTouched,10}  {flags}   {f}");
+    }
+    Console.WriteLine($"\n   styles={r.StyleCount}  links={r.ExternalLinkCount}  names={r.DefinedNames.Count}  size={StaticAnalyzer.FileSizeMb(file):N2}MB");
+}
